@@ -16,11 +16,16 @@ function day(value?: string | null) {
     return Number.isNaN(date.getTime()) ? "" : japanDay.format(date);
 }
 
+const dateLabels = { completed: "完了日", registered: "登録日" };
+type DateField = keyof typeof dateLabels;
+type DateSort = { field: DateField; direction: "ascending" | "descending" | "none" };
+
 export default function InventoryPage() {
+    const [dateField, setDateField] = useState<DateField>("completed");
     const [dateFrom, setDateFrom] = useState("");
     const [dateTo, setDateTo] = useState("");
     const filtering = Boolean(dateFrom || dateTo);
-    const [dateSort, setDateSort] = useState<Record<string, "ascending" | "descending" | "none">>({});
+    const [dateSort, setDateSort] = useState<Record<string, DateSort>>({});
     const [tab, setTab] = useState<"stock" | "wip">("stock");
     const { inventory, lots, loading, profile, refresh, warehouses } = useSupabaseData();
     const router = useRouter();
@@ -150,27 +155,35 @@ export default function InventoryPage() {
         // ロット自体が完了していても、受注が完了していない（または仕掛中に戻った）場合は表示する
         if (tab !== "wip") return [];
         return lots.filter(l => l.orders?.status !== "completed" || l.status !== "completed").map(lot => {
-            const direction = dateSort[lot.id] ?? 'none';
+            const sort = dateSort[lot.id];
             const processList = lot.lot_processes ? [...lot.lot_processes].sort((a: any, b: any) => (a.processes?.group_index || 0) - (b.processes?.group_index || 0) || (a.processes?.sort_order || 0) - (b.processes?.sort_order || 0)) : [];
             const rows = processList.map(proc => {
-                const latest = (proc.lot_process_deliveries ?? []).reduce((last, delivery) => {
-                    const date = day(delivery.completion_date);
-                    return date > last ? date : last;
-                }, "");
+                let latest = "";
+                let registered = "";
+                for (const delivery of proc.lot_process_deliveries ?? []) {
+                    const entry = day(delivery.delivery_date);
+                    const finish = day(delivery.completion_date);
+                    if (entry > registered) registered = entry;
+                    if (finish > latest) latest = finish;
+                }
+                if (!registered) registered = day((proc as typeof proc & { started_at?: string }).started_at);
                 const completed = latest || (proc.status === "completed"
                     ? day((proc as typeof proc & { completed_at?: string }).completed_at) : "");
-                return { proc, completed };
-            }).filter(({ completed }) => !filtering || (completed &&
-                (!dateFrom || completed >= dateFrom) && (!dateTo || completed <= dateTo)));
-            if (direction !== "none") {
-                rows.sort(({ completed: a }, { completed: b }) => {
+                return { proc, completed, registered };
+            }).filter(row => {
+                const date = row[dateField];
+                return !filtering || (date && (!dateFrom || date >= dateFrom) && (!dateTo || date <= dateTo));
+            });
+            if (sort && sort.direction !== "none") {
+                rows.sort((left, right) => {
+                    const a = left[sort.field], b = right[sort.field];
                     if (!a || !b) return Number(!a) - Number(!b);
-                    return direction === "ascending" ? a.localeCompare(b) : b.localeCompare(a);
+                    return sort.direction === "ascending" ? a.localeCompare(b) : b.localeCompare(a);
                 });
             }
-            return { lot, rows, direction };
+            return { lot, rows, sort };
         }).filter(({ rows }) => !filtering || rows.length > 0);
-    }, [lots, tab, dateFrom, dateTo, filtering, dateSort]);
+    }, [lots, tab, dateField, dateFrom, dateTo, filtering, dateSort]);
 
     if (loading) {
         return <div className="flex h-full items-center justify-center"><Loader2 className="w-8 h-8 animate-spin text-blue-500" /></div>;
@@ -245,13 +258,16 @@ export default function InventoryPage() {
             {tab === "wip" && (
                 <div className="space-y-3">
                     <div className="flex flex-wrap items-center gap-1.5 text-xs">
-                        <span className="font-bold text-slate-600">完了日</span>
-                        <input type="date" aria-label="完了日の開始日" value={dateFrom} onChange={e => setDateFrom(e.target.value)} className="border border-slate-200 rounded-lg px-2 py-1.5 bg-white text-xs" />
+                        <select aria-label="絞り込み対象日" value={dateField} onChange={e => setDateField(e.target.value as DateField)} className="border border-slate-200 rounded-lg px-2 py-1.5 bg-white text-xs font-bold text-slate-600">
+                            <option value="completed">完了日</option>
+                            <option value="registered">登録日</option>
+                        </select>
+                        <input type="date" aria-label={dateLabels[dateField] + "の開始日"} value={dateFrom} onChange={e => setDateFrom(e.target.value)} className="border border-slate-200 rounded-lg px-2 py-1.5 bg-white text-xs" />
                         <span className="text-slate-400">〜</span>
-                        <input type="date" aria-label="完了日の終了日" value={dateTo} onChange={e => setDateTo(e.target.value)} className="border border-slate-200 rounded-lg px-2 py-1.5 bg-white text-xs" />
+                        <input type="date" aria-label={dateLabels[dateField] + "の終了日"} value={dateTo} onChange={e => setDateTo(e.target.value)} className="border border-slate-200 rounded-lg px-2 py-1.5 bg-white text-xs" />
                         {filtering && <button type="button" className="text-blue-600 hover:underline" onClick={() => { setDateFrom(""); setDateTo(""); }}>クリア</button>}
                     </div>
-                    {wipByLot.map(({ lot, rows, direction }) => {
+                    {wipByLot.map(({ lot, rows, sort }) => {
                         return (
                             <div key={lot.id} className="bg-white rounded-2xl border border-slate-200 shadow-sm p-4">
                                 <div className="flex flex-wrap items-center gap-2 mb-3">
@@ -268,26 +284,32 @@ export default function InventoryPage() {
                                                 <th className="px-3 py-2 text-left">外注先</th>
                                                 <th className="px-3 py-2 text-right">現在数</th>
                                                 <th className="px-3 py-2 text-right">完了数</th>
-                                                <th className="px-3 py-2 text-left whitespace-nowrap" aria-sort={direction}>
-                                                    <button type="button" onClick={() => setDateSort(prev => ({
-                                                        ...prev,
-                                                        [lot.id]: direction === "none" ? "ascending" : direction === "ascending" ? "descending" : "none"
-                                                    }))}>
-                                                        完了日 <span aria-hidden="true">{direction === "ascending" ? "↑" : direction === "descending" ? "↓" : "↕"}</span>
-                                                    </button>
-                                                </th>
+                                                {(["completed", "registered"] as const).map(field => {
+                                                    const direction = sort?.field === field ? sort.direction : "none";
+                                                    return (
+                                                        <th key={field} className="px-3 py-2 text-left whitespace-nowrap" aria-sort={direction}>
+                                                            <button type="button" onClick={() => setDateSort(prev => ({
+                                                                ...prev,
+                                                                [lot.id]: { field, direction: direction === "none" ? "ascending" : direction === "ascending" ? "descending" : "none" }
+                                                            }))}>
+                                                                {dateLabels[field]} <span aria-hidden="true">{direction === "ascending" ? "↑" : direction === "descending" ? "↓" : "↕"}</span>
+                                                            </button>
+                                                        </th>
+                                                    );
+                                                })}
                                                 <th className="px-3 py-2 text-right">ロス</th>
                                                 <th className="px-3 py-2 text-center">状態</th>
                                             </tr>
                                         </thead>
                                         <tbody className="divide-y divide-slate-100">
-                                            {rows.map(({ proc, completed }) => (
+                                            {rows.map(({ proc, completed, registered }) => (
                                                 <tr key={proc.id} className={proc.status === "in_progress" ? "bg-blue-50/50" : ""}>
                                                     <td className="px-3 py-2 font-bold text-slate-700">{(proc as any).processes?.name}</td>
                                                     <td className="px-3 py-2 text-slate-500">{proc.subcontractors?.name || "自社"}</td>
                                                     <td className="px-3 py-2 text-right font-bold">{(proc as any).input_quantity > 0 ? <span className="text-blue-600">{(proc as any).input_quantity}</span> : <span className="text-slate-300">0</span>}</td>
                                                     <td className="px-3 py-2 text-right font-bold text-emerald-600">{proc.completed_quantity}</td>
                                                     <td className="px-3 py-2 whitespace-nowrap text-slate-500">{completed || "—"}</td>
+                                                    <td className="px-3 py-2 whitespace-nowrap text-slate-500">{registered || "—"}</td>
                                                     <td className="px-3 py-2 text-right">{(proc as any).loss_qty > 0 ? <span className="text-red-500 font-bold">{(proc as any).loss_qty}</span> : <span className="text-slate-300">0</span>}</td>
                                                     <td className="px-3 py-2 text-center text-[10px] font-bold">
                                                         {proc.status === "completed" ? <span className="text-emerald-600 bg-emerald-50 px-2 py-0.5 rounded">完了</span> :
@@ -296,7 +318,7 @@ export default function InventoryPage() {
                                                     </td>
                                                 </tr>
                                             ))}
-                                            {rows.length === 0 && <tr><td colSpan={7} className="px-3 py-4 text-center text-slate-400">工程レコードがありません</td></tr>}
+                                            {rows.length === 0 && <tr><td colSpan={8} className="px-3 py-4 text-center text-slate-400">工程レコードがありません</td></tr>}
                                         </tbody>
                                     </table>
                                 </div>
