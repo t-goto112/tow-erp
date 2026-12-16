@@ -192,3 +192,30 @@ test('dashboard editor keeps existing routing payment operations but cannot rest
  await assert.rejects(restore());
  await assert.rejects(sql('SELECT confirm_loss($1,$2)',[L,R]));
 });
+
+
+test('completed orders with zero-input pending placeholders synchronize to completed; restore reopens',async()=>{
+ await db.exec(`INSERT INTO lot_processes(lot_id,process_id,subcontractor_id,status,input_quantity,completed_quantity,loss_qty) VALUES('${L}','${M}','${S}','pending',0,0,0); UPDATE order_items SET shipped_quantity=quantity`);
+ await sql('SELECT sync_routing_status($1)',[L]);
+ assert.equal((await one('SELECT status FROM lots')).status,'completed');
+ await restore(1); await sql('SELECT sync_routing_status($1)',[L]);
+ assert.equal((await one('SELECT status FROM lots')).status,'in_progress');
+ assert.equal((await one('SELECT status FROM orders')).status,'completed');
+});
+test('pending future steps still block unshipped orders',async()=>{
+ await db.exec(`UPDATE orders SET status='in_progress'; INSERT INTO lot_processes(lot_id,process_id,status,input_quantity) VALUES('${L}','${M}','pending',0)`);
+ await sql('SELECT sync_routing_status($1)',[L]);assert.equal((await one('SELECT status FROM lots')).status,'in_progress');
+});
+test('repair SQL updates only inspected completed-order zero-WIP lots and leaves quantities intact',async()=>{
+ const ids=['d0f45374-703a-4e03-baf4-d9678a549bd2','6939bdbd-3a93-4488-9984-61a7b2426220'];
+ for(let i=0;i<2;i++) {
+  await sql("INSERT INTO lots(id,lot_number,product_id,quantity,order_id,status) VALUES($1,$2,$3,10,$4,'in_progress')",[ids[i],'repair-'+i,P,O]);
+  await sql("INSERT INTO lot_processes(lot_id,process_id,status,input_quantity) VALUES($1,$2,'pending',$3)",[ids[i],M,i]);
+ }
+ const procs=await rows('SELECT * FROM lot_processes ORDER BY id');
+ await db.exec(await readFile(new URL('../supabase/migrations/fix_completed_lot_status.sql',import.meta.url),'utf8'));
+ assert.equal((await one('SELECT status FROM lots WHERE id=$1',[ids[0]])).status,'completed');
+ assert.equal((await one('SELECT status FROM lots WHERE id=$1',[ids[1]])).status,'in_progress');
+ assert.equal((await one('SELECT status FROM lots WHERE id=$1',[L])).status,'completed');
+ assert.deepEqual(await rows('SELECT * FROM lot_processes ORDER BY id'),procs);
+});

@@ -1,0 +1,17 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import { stripTypeScriptTypes } from 'node:module';
+import vm from 'node:vm';
+const ctx=vm.createContext({});
+vm.runInContext(stripTypeScriptTypes(readFileSync(new URL('../src/lib/routingLotStatus.ts',import.meta.url),'utf8').replace('export ','')),ctx);
+const done=ctx.isRoutingLotCompleted;
+const record=(status='pending',input=0,completed=0,loss=0)=>({status,input_quantity:input,completed_quantity:completed,loss_qty:loss,processes:{is_active:true}});
+const lot=(order='completed',records=[record()],status='in_progress')=>({status,orders:{status:order},lot_processes:records});
+for(const state of ['pending','in_progress']) test(`completed order with unused ${state} zero row is completed`,()=>assert.equal(done(lot('completed',[record('completed',10,8,2),record(state)])),true));
+test('restored positive WIP wins over completed order and stale lot status',()=>assert.equal(done(lot('completed',[record('completed',10,8,1)],'completed')),false));
+test('unshipped lot with unused future step stays WIP',()=>assert.equal(done(lot('in_progress',[record('completed',10,10),record()])),false));
+test('unstarted lots and empty active process sets do not become completed',()=>{assert.equal(done(lot('in_progress',[record()],'created')),false);assert.equal(done(lot('completed',[])),false)});
+test('all active processes complete resolves stale lot status',()=>assert.equal(done(lot('in_progress',[record('completed',10,10)])),true));
+test('inactive process residue does not block completed order',()=>assert.equal(done(lot('completed',[record('completed',10,10),{...record('in_progress',10),processes:{is_active:false}}])),true));
+test('cancelled lots are not completed',()=>assert.equal(done(lot('completed',[record()],'cancelled')),false));

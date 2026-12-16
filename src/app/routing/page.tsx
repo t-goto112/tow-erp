@@ -8,6 +8,8 @@ import ConfirmDialog from "@/components/ConfirmDialog";
 import { useSupabaseData, SupabaseLot, SupabaseLotProcess } from "@/lib/useSupabaseData";
 import { moveForward, registerWip, moveBack, moveToInventory, shipAndInvoice, restoreLoss, confirmLoss as confirmLossService } from "@/lib/services/routingService";
 
+import { isRoutingLotCompleted } from "@/lib/routingLotStatus";
+
 export default function RoutingPage() {
     const { lots, productGroups, inventory, processes, subcontractors, warehouses, processRates, loading: dataLoading, profile, refresh } = useSupabaseData();
     const router = useRouter();
@@ -59,11 +61,11 @@ export default function RoutingPage() {
     const activeLots = lots.filter(l =>
         !["cancelled", "canceled"].includes(l.status) &&
         !["cancelled", "canceled"].includes(l.orders?.status || "") &&
-        (lotTab === "completed" ? l.status === "completed" : l.status !== "completed")
+        (lotTab === "completed" ? isRoutingLotCompleted(l) : !isRoutingLotCompleted(l))
     );
     const selectedLot = activeLots.find(l => l.id === selectedLotId) || null;
     
-    const restoreOnly = selectedLot?.status === "completed";
+    const restoreOnly = selectedLot ? isRoutingLotCompleted(selectedLot) : false;
 
     // Group lot_processes by process_id + subcontractor_id to handle mismatch
     const lotGroupedProcs = useMemo(() => {
@@ -364,7 +366,7 @@ export default function RoutingPage() {
                             return (
                                 <optgroup key={g.id} label={g.name}>
                                     {groupLots.map(l => (
-                                        <option key={l.id} value={l.id}>{l.lot_number} — {l.products?.name} ({l.total_quantity}個){l.status === "completed" ? "（ロス復活のみ）" : ""}</option>
+                                        <option key={l.id} value={l.id}>{l.lot_number} — {l.products?.name} ({l.total_quantity}個){isRoutingLotCompleted(l) ? "（ロス復活のみ）" : ""}</option>
                                     ))}
                                 </optgroup>
                             );
@@ -375,7 +377,7 @@ export default function RoutingPage() {
                             return (
                                 <optgroup label="未分類">
                                     {unclassifiedLots.map(l => (
-                                        <option key={l.id} value={l.id}>{l.lot_number} — {l.products?.name} ({l.total_quantity}個){l.status === "completed" ? "（ロス復活のみ）" : ""}</option>
+                                        <option key={l.id} value={l.id}>{l.lot_number} — {l.products?.name} ({l.total_quantity}個){isRoutingLotCompleted(l) ? "（ロス復活のみ）" : ""}</option>
                                     ))}
                                 </optgroup>
                             );

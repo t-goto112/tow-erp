@@ -8,7 +8,16 @@ import Modal from "@/components/Modal";
 import { useSupabaseData, SupabaseInventory, SupabaseLot } from "@/lib/useSupabaseData";
 import { adjustInventory, updateWarehouse } from "@/lib/services/inventoryService";
 
+const japanDay = new Intl.DateTimeFormat("sv-SE", { timeZone: "Asia/Tokyo" });
+
+function day(value?: string | null) {
+    if (!value) return "";
+    const date = new Date(value);
+    return Number.isNaN(date.getTime()) ? "" : japanDay.format(date);
+}
+
 export default function InventoryPage() {
+    const [dateSort, setDateSort] = useState<Record<string, "ascending" | "descending" | "none">>({});
     const [tab, setTab] = useState<"stock" | "wip">("stock");
     const { inventory, lots, loading, profile, refresh, warehouses } = useSupabaseData();
     const router = useRouter();
@@ -89,16 +98,18 @@ export default function InventoryPage() {
 
     // 完成品在庫（ロット記載なし、同製品を集約、数量0は非表示）
     const stockItems = useMemo(() => {
-        const grouped: Record<string, SupabaseInventory> = {};
+        const grouped: Record<string, SupabaseInventory & { registered: string }> = {};
         inventory.filter((i: SupabaseInventory) => (i.item_type === "finished" || i.item_type === "parts") && i.quantity > 0).forEach((i: SupabaseInventory) => {
             const prodCode = i.products?.product_code || "";
             const prodName = i.products?.name || "不明な製品";
             const location = i.location || "未設定";
             const key = `${prodCode}-${prodName}-${i.item_type}-${location}-${i.part_label || ''}`; // コード、名前、タイプ、倉庫、パーツ名でグループ化
+            const registered = day((i as SupabaseInventory & { created_at?: string }).created_at);
             if (grouped[key]) {
                 grouped[key].quantity += i.quantity;
+                if (registered > grouped[key].registered) grouped[key].registered = registered;
             } else {
-                grouped[key] = { ...i };
+                grouped[key] = { ...i, registered };
             }
         });
         
@@ -158,7 +169,7 @@ export default function InventoryPage() {
                     <div className="overflow-x-auto">
                     <table className="w-full text-sm min-w-[600px]">
                         <thead className="bg-slate-50 text-[10px] text-slate-400 uppercase tracking-widest font-bold">
-                            <tr><th className="px-4 py-3 text-left">商品コード</th><th className="px-4 py-3 text-left">商品</th><th className="px-4 py-3 text-right">数量</th><th className="px-4 py-3 text-left">倉庫</th><th className="px-4 py-3"></th></tr>
+                            <tr><th className="px-4 py-3 text-left">商品コード</th><th className="px-4 py-3 text-left">商品</th><th className="px-4 py-3 text-right">数量</th><th className="px-4 py-3 text-left">倉庫</th><th className="px-4 py-3 text-left">登録日</th><th className="px-4 py-3"></th></tr>
                         </thead>
                         <tbody className="divide-y divide-slate-100/60">
                             {stockItems.map((item, index) => (
@@ -194,11 +205,12 @@ export default function InventoryPage() {
                                             {canEdit && <Edit2 size={8} className="opacity-0 group-hover:opacity-100 ml-1" />}
                                         </div>
                                     </td>
+                                    <td className="px-4 py-3 whitespace-nowrap text-slate-500">{item.registered || "—"}</td>
                                     <td className="px-4 py-3 text-right">
                                     </td>
                                 </tr>
                             ))}
-                            {stockItems.length === 0 && <tr><td colSpan={5} className="px-4 py-10 text-center text-slate-400">完成品在庫はありません</td></tr>}
+                            {stockItems.length === 0 && <tr><td colSpan={6} className="px-4 py-10 text-center text-slate-400">完成品在庫はありません</td></tr>}
                         </tbody>
                     </table>
                     </div>
@@ -209,7 +221,23 @@ export default function InventoryPage() {
             {tab === "wip" && (
                 <div className="space-y-3">
                     {wipByLot.map(lot => {
+                        const direction = dateSort[lot.id] ?? 'none';
                         const processList = lot.lot_processes ? [...lot.lot_processes].sort((a: any, b: any) => (a.processes?.group_index || 0) - (b.processes?.group_index || 0) || (a.processes?.sort_order || 0) - (b.processes?.sort_order || 0)) : [];
+                        const rows = processList.map(proc => {
+                            const latest = (proc.lot_process_deliveries ?? []).reduce((last, delivery) => {
+                                const date = day(delivery.completion_date);
+                                return date > last ? date : last;
+                            }, "");
+                            const completed = latest || (proc.status === "completed"
+                                ? day((proc as typeof proc & { completed_at?: string }).completed_at) : "");
+                            return { proc, completed };
+                        });
+                        if (direction !== "none") {
+                            rows.sort(({ completed: a }, { completed: b }) => {
+                                if (!a || !b) return Number(!a) - Number(!b);
+                                return direction === "ascending" ? a.localeCompare(b) : b.localeCompare(a);
+                            });
+                        }
 
                         return (
                             <div key={lot.id} className="bg-white rounded-2xl border border-slate-200 shadow-sm p-4">
@@ -227,17 +255,26 @@ export default function InventoryPage() {
                                                 <th className="px-3 py-2 text-left">外注先</th>
                                                 <th className="px-3 py-2 text-right">現在数</th>
                                                 <th className="px-3 py-2 text-right">完了数</th>
+                                                <th className="px-3 py-2 text-left whitespace-nowrap" aria-sort={direction}>
+                                                    <button type="button" onClick={() => setDateSort(prev => ({
+                                                        ...prev,
+                                                        [lot.id]: direction === "none" ? "ascending" : direction === "ascending" ? "descending" : "none"
+                                                    }))}>
+                                                        完了日 <span aria-hidden="true">{direction === "ascending" ? "↑" : direction === "descending" ? "↓" : "↕"}</span>
+                                                    </button>
+                                                </th>
                                                 <th className="px-3 py-2 text-right">ロス</th>
                                                 <th className="px-3 py-2 text-center">状態</th>
                                             </tr>
                                         </thead>
                                         <tbody className="divide-y divide-slate-100">
-                                            {processList.map(proc => (
+                                            {rows.map(({ proc, completed }) => (
                                                 <tr key={proc.id} className={proc.status === "in_progress" ? "bg-blue-50/50" : ""}>
                                                     <td className="px-3 py-2 font-bold text-slate-700">{(proc as any).processes?.name}</td>
                                                     <td className="px-3 py-2 text-slate-500">{proc.subcontractors?.name || "自社"}</td>
                                                     <td className="px-3 py-2 text-right font-bold">{(proc as any).input_quantity > 0 ? <span className="text-blue-600">{(proc as any).input_quantity}</span> : <span className="text-slate-300">0</span>}</td>
                                                     <td className="px-3 py-2 text-right font-bold text-emerald-600">{proc.completed_quantity}</td>
+                                                    <td className="px-3 py-2 whitespace-nowrap text-slate-500">{completed || "—"}</td>
                                                     <td className="px-3 py-2 text-right">{(proc as any).loss_qty > 0 ? <span className="text-red-500 font-bold">{(proc as any).loss_qty}</span> : <span className="text-slate-300">0</span>}</td>
                                                     <td className="px-3 py-2 text-center text-[10px] font-bold">
                                                         {proc.status === "completed" ? <span className="text-emerald-600 bg-emerald-50 px-2 py-0.5 rounded">完了</span> :
@@ -246,7 +283,7 @@ export default function InventoryPage() {
                                                     </td>
                                                 </tr>
                                             ))}
-                                            {processList.length === 0 && <tr><td colSpan={6} className="px-3 py-4 text-center text-slate-400">工程レコードがありません</td></tr>}
+                                            {processList.length === 0 && <tr><td colSpan={7} className="px-3 py-4 text-center text-slate-400">工程レコードがありません</td></tr>}
                                         </tbody>
                                     </table>
                                 </div>

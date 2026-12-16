@@ -17,16 +17,18 @@ const proc = (id, loss, sub = 's', active = true) => ({ id, process_id: 'p', sub
 let data = { lots: [{ id: 'l', status: 'completed', total_quantity: 20, lot_number: 'L1', products: { name: '品' }, lot_processes: [proc('a', 3), proc('b', 4)] }], processes: [], productGroups: [], inventory: [], subcontractors: [], warehouses: [], processRates: [], loading: false, profile: { role: 'admin' }, refresh: async () => { refreshes++; } };
 const services = { restoreLoss: async (...args) => { calls.push(args); if (fail) throw new Error('通信失敗'); await new Promise(r => resolveRPC = r); } };
 const router = { replace() {} };
-const mocks = { react, 'next/navigation': { useRouter: () => router }, 'lucide-react': {}, '@/components/Toast': { showToast() {} }, '@/components/ConfirmDialog': { default: 'ConfirmDialog', __esModule: true }, '@/lib/useSupabaseData': { useSupabaseData: () => data }, '@/lib/services/routingService': services };
+const statusModule = { exports: {} };
+vm.runInNewContext(ts.transpileModule(fs.readFileSync('src/lib/routingLotStatus.ts','utf8'), {compilerOptions:{module:ts.ModuleKind.CommonJS}}).outputText,{module:statusModule,exports:statusModule.exports});
+const mocks = { '@/lib/routingLotStatus': statusModule.exports, react, 'next/navigation': { useRouter: () => router }, 'lucide-react': {}, '@/components/Toast': { showToast() {} }, '@/components/ConfirmDialog': { default: 'ConfirmDialog', __esModule: true }, '@/lib/useSupabaseData': { useSupabaseData: () => data }, '@/lib/services/routingService': services };
 const moduleObj = { exports: {} };
 vm.runInNewContext(ts.transpileModule(fs.readFileSync('src/app/routing/page.tsx', 'utf8'), { compilerOptions: { jsx: ts.JsxEmit.React, module: ts.ModuleKind.CommonJS, esModuleInterop: true } }).outputText, { module: moduleObj, exports: moduleObj.exports, require: n => mocks[n], crypto: require('crypto'), console });
 function render() { let tree; for (let i = 0; i < 6; i++) { cursor = 0; tree = moduleObj.exports.default(); const run = effects; effects = []; if (!run.length) return tree; run.forEach(f => f()); } throw new Error('Effect render loop'); }
 function nodes(t) { return t && typeof t === 'object' ? [t, ...(t.children || []).flatMap(nodes)] : []; }
 function text(t) { return typeof t === 'string' || typeof t === 'number' ? String(t) : (t?.children || []).map(text).join(''); }
 function find(t, type, content) { return nodes(t).find(n => n.type === type && (!content || text(n).includes(content))); }
-function selectGroup() { let tree = render(); if(data.lots[0].status === 'completed') { find(tree, 'button', '完成済').props.onClick(); tree = render(); } find(tree, 'select').props.onChange({ target: { value: 'l' } }); tree = render(); nodes(tree).filter(n => n.type === 'select')[1].props.onChange({ target: { value: 'a' } }); return render(); }
+function selectGroup() { let tree = render(); if(statusModule.exports.isRoutingLotCompleted(data.lots[0])) { find(tree, 'button', '完成済').props.onClick(); tree = render(); } find(tree, 'select').props.onChange({ target: { value: 'l' } }); tree = render(); nodes(tree).filter(n => n.type === 'select')[1].props.onChange({ target: { value: 'a' } }); return render(); }
 (async () => {
-  data.lots.push({...data.lots[0], id:'wip-lot', status:'in_progress'}, {...data.lots[0],id:'empty-completed',lot_processes:[proc('no-loss',0)]});
+  data.lots.push({...data.lots[0], id:'wip-lot', status:'in_progress',lot_processes:[{...proc('w',0),input_quantity:3,status:'in_progress'}]}, {...data.lots[0],id:'empty-completed',lot_processes:[proc('no-loss',0)]});
   let initial = render();
   assert(nodes(initial).some(n => n.type === 'option' && n.props.value === 'wip-lot'));
   assert(!nodes(initial).some(n => n.type === 'option' && n.props.value === 'empty-completed'));
@@ -50,9 +52,9 @@ function selectGroup() { let tree = render(); if(data.lots[0].status === 'comple
   fail = false; const pending = dialog.props.onConfirm(); dialog.props.onConfirm(); assert.equal(calls.length, 3); assert.notEqual(calls[2][3], calls[1][3]); resolveRPC(); await pending; tree = render(); assert.equal(refreshes, 1); assert(!find(tree, 'button', 'ロスから戻す'));
   slots = []; data.lots.push({ ...data.lots[0], id: 'cancel', status: 'cancelled' }, { ...data.lots[0], id: 'inactive', lot_processes: [proc('i', 2, 's', false)] }, { ...data.lots[0], id: 'orderCancel', orders: { status: 'cancelled' } }); tree = render();
   const values = nodes(tree).filter(n => n.type === 'option').map(n => n.props.value); for (const id of ['cancel', 'inactive', 'orderCancel']) assert(!values.includes(id));
-  slots = []; data.lots[0] = { ...data.lots[0], status: 'in_progress' }; tree = selectGroup();
-  let qty = nodes(tree).find(n => n.type === 'input' && n.props.placeholder === '最大 0'); qty.props.onChange({ target: { value: '123' } }); tree = render();
-  data = { ...data, lots: JSON.parse(JSON.stringify(data.lots)), processRates: [...data.processRates] }; tree = render(); qty = nodes(tree).find(n => n.type === 'input' && n.props.placeholder === '最大 0'); assert.equal(qty.props.value, '123', 'background refresh must preserve draft input');
+  slots = []; data.lots[0] = { ...data.lots[0], status: 'in_progress',lot_processes:data.lots[0].lot_processes.map(p=>({...p,status:'in_progress',input_quantity:p.input_quantity+1})) }; tree = selectGroup();
+  let qty = nodes(tree).find(n => n.type === 'input' && n.props.placeholder?.startsWith('最大 ')); qty.props.onChange({ target: { value: '123' } }); tree = render();
+  data = { ...data, lots: JSON.parse(JSON.stringify(data.lots)), processRates: [...data.processRates] }; tree = render(); qty = nodes(tree).find(n => n.type === 'input' && n.props.placeholder?.startsWith('最大 ')); assert.equal(qty.props.value, '123', 'background refresh must preserve draft input');
   data.profile = { role: 'staff', permissions: { routing: { view: true, edit: false } } }; tree = render(); assert(!find(tree, 'button', 'ロスから戻す'));
   slots = []; data.profile = { role: 'admin' }; data.lots[0].lot_processes = [proc('a', 3, null)]; tree = selectGroup(); assert(find(tree, 'button', 'ロスから戻す').props.disabled); assert(text(tree).includes('外注先が未設定'));
   console.log('PASS: group sum, all-loss default, quantity validation, restore-only completed lot, confirmation, retry UUID, changed args UUID, double-submit guard, refresh/deselect, canceled lot/order, inactive process, draft preservation on refresh, read-only permission, missing subcontractor');

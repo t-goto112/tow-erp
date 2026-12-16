@@ -308,20 +308,20 @@ GRANT EXECUTE ON FUNCTION public.routing_create_payment(uuid,integer,date,numeri
 
 CREATE OR REPLACE FUNCTION public.sync_routing_status(p_lot_id uuid)
 RETURNS void LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, public AS $$
-DECLARE v_lot public.lots%ROWTYPE; v_order uuid; v_all boolean; v_any boolean;
+DECLARE v_lot public.lots%ROWTYPE; v_order uuid; v_all boolean; v_any boolean; v_has_wip boolean; v_order_status text;
 BEGIN
   PERFORM public.loss_require_editor('routing_work');
   SELECT * INTO v_lot FROM public.lots WHERE id=p_lot_id FOR UPDATE;
   IF NOT FOUND OR v_lot.status='cancelled' THEN RETURN; END IF;
   v_order:=(to_jsonb(v_lot)->>'order_id')::uuid;
   IF v_order IS NULL THEN SELECT order_id INTO v_order FROM public.order_items WHERE id=v_lot.order_item_id; END IF;
-  PERFORM id FROM public.orders WHERE id=v_order FOR UPDATE;
-  SELECT count(*)>0 AND bool_and(lp.status='completed'),bool_or(lp.status IN ('in_progress','completed'))
-    INTO v_all,v_any FROM public.lot_processes lp JOIN public.processes p ON p.id=lp.process_id
+  SELECT status INTO v_order_status FROM public.orders WHERE id=v_order FOR UPDATE;
+  SELECT count(*)>0 AND bool_and(lp.status='completed'),bool_or(lp.status IN ('in_progress','completed')),bool_or(coalesce(lp.input_quantity,0)-coalesce(lp.completed_quantity,0)-coalesce(lp.loss_qty,0)>0)
+    INTO v_all,v_any,v_has_wip FROM public.lot_processes lp JOIN public.processes p ON p.id=lp.process_id
     WHERE lp.lot_id=p_lot_id AND p.is_active;
-  IF v_all THEN
+  IF NOT coalesce(v_has_wip,false) AND (v_all OR (v_order_status='completed' AND v_any IS NOT NULL)) THEN
     UPDATE public.lots SET status='completed' WHERE id=p_lot_id;
-  ELSIF v_any THEN
+  ELSIF v_any OR v_has_wip THEN
     UPDATE public.lots SET status='in_progress' WHERE id=p_lot_id AND status IN ('created','pending','completed');
     UPDATE public.orders SET status='in_progress' WHERE id=v_order AND status IN ('pending','created','completed')
       AND EXISTS(SELECT 1 FROM public.order_items WHERE order_id=v_order AND coalesce(shipped_quantity,0)<quantity);
