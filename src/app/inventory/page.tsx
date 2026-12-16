@@ -17,6 +17,9 @@ function day(value?: string | null) {
 }
 
 export default function InventoryPage() {
+    const [dateFrom, setDateFrom] = useState("");
+    const [dateTo, setDateTo] = useState("");
+    const filtering = Boolean(dateFrom || dateTo);
     const [dateSort, setDateSort] = useState<Record<string, "ascending" | "descending" | "none">>({});
     const [tab, setTab] = useState<"stock" | "wip">("stock");
     const { inventory, lots, loading, profile, refresh, warehouses } = useSupabaseData();
@@ -145,8 +148,29 @@ export default function InventoryPage() {
     // 仕掛品: ロットごとにどの工程にいくつあるか
     const wipByLot = useMemo(() => {
         // ロット自体が完了していても、受注が完了していない（または仕掛中に戻った）場合は表示する
-        return lots.filter(l => l.orders?.status !== "completed" || l.status !== "completed");
-    }, [lots]);
+        if (tab !== "wip") return [];
+        return lots.filter(l => l.orders?.status !== "completed" || l.status !== "completed").map(lot => {
+            const direction = dateSort[lot.id] ?? 'none';
+            const processList = lot.lot_processes ? [...lot.lot_processes].sort((a: any, b: any) => (a.processes?.group_index || 0) - (b.processes?.group_index || 0) || (a.processes?.sort_order || 0) - (b.processes?.sort_order || 0)) : [];
+            const rows = processList.map(proc => {
+                const latest = (proc.lot_process_deliveries ?? []).reduce((last, delivery) => {
+                    const date = day(delivery.completion_date);
+                    return date > last ? date : last;
+                }, "");
+                const completed = latest || (proc.status === "completed"
+                    ? day((proc as typeof proc & { completed_at?: string }).completed_at) : "");
+                return { proc, completed };
+            }).filter(({ completed }) => !filtering || (completed &&
+                (!dateFrom || completed >= dateFrom) && (!dateTo || completed <= dateTo)));
+            if (direction !== "none") {
+                rows.sort(({ completed: a }, { completed: b }) => {
+                    if (!a || !b) return Number(!a) - Number(!b);
+                    return direction === "ascending" ? a.localeCompare(b) : b.localeCompare(a);
+                });
+            }
+            return { lot, rows, direction };
+        }).filter(({ rows }) => !filtering || rows.length > 0);
+    }, [lots, tab, dateFrom, dateTo, filtering, dateSort]);
 
     if (loading) {
         return <div className="flex h-full items-center justify-center"><Loader2 className="w-8 h-8 animate-spin text-blue-500" /></div>;
@@ -220,25 +244,14 @@ export default function InventoryPage() {
             {/* 仕掛品: ロットごとに工程別数量表示 */}
             {tab === "wip" && (
                 <div className="space-y-3">
-                    {wipByLot.map(lot => {
-                        const direction = dateSort[lot.id] ?? 'none';
-                        const processList = lot.lot_processes ? [...lot.lot_processes].sort((a: any, b: any) => (a.processes?.group_index || 0) - (b.processes?.group_index || 0) || (a.processes?.sort_order || 0) - (b.processes?.sort_order || 0)) : [];
-                        const rows = processList.map(proc => {
-                            const latest = (proc.lot_process_deliveries ?? []).reduce((last, delivery) => {
-                                const date = day(delivery.completion_date);
-                                return date > last ? date : last;
-                            }, "");
-                            const completed = latest || (proc.status === "completed"
-                                ? day((proc as typeof proc & { completed_at?: string }).completed_at) : "");
-                            return { proc, completed };
-                        });
-                        if (direction !== "none") {
-                            rows.sort(({ completed: a }, { completed: b }) => {
-                                if (!a || !b) return Number(!a) - Number(!b);
-                                return direction === "ascending" ? a.localeCompare(b) : b.localeCompare(a);
-                            });
-                        }
-
+                    <div className="flex flex-wrap items-center gap-1.5 text-xs">
+                        <span className="font-bold text-slate-600">完了日</span>
+                        <input type="date" aria-label="完了日の開始日" value={dateFrom} onChange={e => setDateFrom(e.target.value)} className="border border-slate-200 rounded-lg px-2 py-1.5 bg-white text-xs" />
+                        <span className="text-slate-400">〜</span>
+                        <input type="date" aria-label="完了日の終了日" value={dateTo} onChange={e => setDateTo(e.target.value)} className="border border-slate-200 rounded-lg px-2 py-1.5 bg-white text-xs" />
+                        {filtering && <button type="button" className="text-blue-600 hover:underline" onClick={() => { setDateFrom(""); setDateTo(""); }}>クリア</button>}
+                    </div>
+                    {wipByLot.map(({ lot, rows, direction }) => {
                         return (
                             <div key={lot.id} className="bg-white rounded-2xl border border-slate-200 shadow-sm p-4">
                                 <div className="flex flex-wrap items-center gap-2 mb-3">
@@ -283,7 +296,7 @@ export default function InventoryPage() {
                                                     </td>
                                                 </tr>
                                             ))}
-                                            {processList.length === 0 && <tr><td colSpan={7} className="px-3 py-4 text-center text-slate-400">工程レコードがありません</td></tr>}
+                                            {rows.length === 0 && <tr><td colSpan={7} className="px-3 py-4 text-center text-slate-400">工程レコードがありません</td></tr>}
                                         </tbody>
                                     </table>
                                 </div>
