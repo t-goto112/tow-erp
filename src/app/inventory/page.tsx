@@ -2,7 +2,7 @@
 
 import React, { useState, useMemo, useEffect } from "react";
 import { useRouter } from "next/navigation";
-import { Box, Layers, Edit2, Check, Loader2, MapPin } from "lucide-react";
+import { Box, Layers, Edit2, Check, Loader2, MapPin, Download } from "lucide-react";
 import { showToast } from "@/components/Toast";
 import Modal from "@/components/Modal";
 import { useSupabaseData, SupabaseInventory, SupabaseLot } from "@/lib/useSupabaseData";
@@ -185,18 +185,56 @@ export default function InventoryPage() {
         }).filter(({ rows }) => !filtering || rows.length > 0);
     }, [lots, tab, dateField, dateFrom, dateTo, filtering, dateSort]);
 
+    const handleExportCSV = () => {
+        const stock = tab === "stock";
+        const headers = stock
+            ? ["商品コード", "商品", "種別・パーツ名", "数量", "倉庫", "登録日"]
+            : ["ロット番号", "商品", "受注数", "工程", "外注先", "現在数", "完了数", "完了日", "登録日", "ロス", "状態"];
+        const data = stock
+            ? stockItems.map(item => [
+                (item.products as { product_code?: string } | null)?.product_code, item.products?.name,
+                item.item_type === "finished" ? "完成品" : item.part_label || "仕掛パーツ",
+                item.quantity, item.location || "未設定", item.registered
+            ])
+            : wipByLot.flatMap(({ lot, rows }) => rows.map(({ proc, completed, registered }) => [
+                lot.lot_number, lot.products?.name, lot.quantity, proc.processes?.name,
+                proc.subcontractors?.name || "自社", Math.max(0, proc.input_quantity || 0),
+                proc.completed_quantity, completed, registered, Math.max(0, proc.loss_qty || 0),
+                proc.status === "completed" ? "完了" : proc.status === "in_progress" ? "仕掛" : "未着手"
+            ]));
+
+        const quote = (value: unknown) => {
+            const text = String(value ?? "");
+            const safe = typeof value === "string" && /^\s*[=+@-]/.test(text) ? "'" + text : text;
+            return '"' + safe.replace(/"/g, '""') + '"';
+        };
+        const csv = [headers.join(","), ...data.map(row => row.map(quote).join(","))].join("\r\n");
+        const blob = new Blob(["\uFEFF", csv], { type: "text/csv;charset=utf-8;" });
+        const link = document.createElement("a");
+        link.href = URL.createObjectURL(blob);
+        link.download = "inventory_" + tab + "_" + japanDay.format(new Date()) + ".csv";
+        link.click();
+        URL.revokeObjectURL(link.href);
+        showToast("success", "CSVをダウンロードしました");
+    };
+
     if (loading) {
         return <div className="flex h-full items-center justify-center"><Loader2 className="w-8 h-8 animate-spin text-blue-500" /></div>;
     }
 
     return (
         <div className="space-y-4 animate-in fade-in duration-300">
-            <div className="flex gap-1 bg-white rounded-xl p-1 border border-slate-200 shadow-sm w-fit">
-                <button onClick={() => setTab("stock")} className={`px-4 py-1.5 rounded-lg text-sm font-bold transition flex items-center gap-1.5 ${tab === "stock" ? "bg-blue-600 text-white shadow-sm" : "text-slate-500 hover:text-slate-800"}`}>
-                    <Box size={14} /> 完成品在庫
-                </button>
-                <button onClick={() => setTab("wip")} className={`px-4 py-1.5 rounded-lg text-sm font-bold transition flex items-center gap-1.5 ${tab === "wip" ? "bg-blue-600 text-white shadow-sm" : "text-slate-500 hover:text-slate-800"}`}>
-                    <Layers size={14} /> 仕掛品
+            <div className="flex flex-wrap items-center gap-3">
+                <div className="flex gap-1 bg-white rounded-xl p-1 border border-slate-200 shadow-sm w-fit">
+                    <button onClick={() => setTab("stock")} className={`px-4 py-1.5 rounded-lg text-sm font-bold transition flex items-center gap-1.5 ${tab === "stock" ? "bg-blue-600 text-white shadow-sm" : "text-slate-500 hover:text-slate-800"}`}>
+                        <Box size={14} /> 完成品在庫
+                    </button>
+                    <button onClick={() => setTab("wip")} className={`px-4 py-1.5 rounded-lg text-sm font-bold transition flex items-center gap-1.5 ${tab === "wip" ? "bg-blue-600 text-white shadow-sm" : "text-slate-500 hover:text-slate-800"}`}>
+                        <Layers size={14} /> 仕掛品
+                    </button>
+                </div>
+                <button type="button" onClick={handleExportCSV} className="ml-auto flex items-center gap-1 px-3 py-1.5 bg-slate-100 text-slate-600 rounded-lg text-xs font-bold hover:bg-slate-200 transition">
+                    <Download size={14} /> CSV出力
                 </button>
             </div>
 
